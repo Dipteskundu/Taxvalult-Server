@@ -1,0 +1,290 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_DIRECT")
+}
+
+enum UserRole {
+  ORG_ADMIN
+  TAX_MANAGER
+  TAX_ANALYST
+  EXTERNAL_AUDITOR
+  SYSTEM_ADMIN
+}
+
+enum CaseStatus {
+  OPEN
+  IN_REVIEW
+  RESPONSE_SUBMITTED
+  CLOSED
+  REOPENED
+}
+
+enum DocumentStatus {
+  QUEUED
+  PROCESSING
+  READY
+  FAILED
+}
+
+enum DocumentType {
+  INVOICE
+  CONTRACT
+  RETURN
+  AGREEMENT
+  WORKING_PAPER
+  CORRESPONDENCE
+  OTHER
+}
+
+enum ConfidentialityLevel {
+  PUBLIC
+  INTERNAL
+  CONFIDENTIAL
+  RESTRICTED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+enum ContactMessageStatus {
+  NEW
+  SPAM
+  PROCESSED
+  ARCHIVED
+}
+
+model Tenant {
+  id                String    @id @default(uuid())
+  name              String
+  fiscalYearStart   Int       @default(1)
+  settings          Json      @default("{}")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  users             User[]
+  cases             Case[]
+  documents         Document[]
+  documentChunks    DocumentChunk[]
+  auditLogs         AuditLog[]
+  invitations       Invitation[]
+
+  @@index([name])
+  @@map("tenants")
+}
+
+model User {
+  id              String     @id @default(uuid())
+  tenantId        String
+  email           String
+  passwordHash    String
+  fullName        String
+  role            UserRole   @default(TAX_ANALYST)
+  isActive        Boolean    @default(true)
+  lastLoginAt     DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  tenant          Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignedCases   Case[]     @relation("CaseAssignees")
+  createdCases    Case[]     @relation("CaseCreator")
+  uploadedDocuments Document[] @relation("DocumentUploader")
+  refreshTokens   RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([email])
+  @@map("users")
+}
+
+model Case {
+  id              String       @id @default(uuid())
+  tenantId        String
+  title           String
+  caseNumber      String
+  taxType         String
+  taxYears        Int[]
+  authority       String?
+  deadline        DateTime?
+  status          CaseStatus   @default(OPEN)
+  assigneeIds     String[]     @default([])
+  createdById     String
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  tenant          Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  creator         User         @relation("CaseCreator", fields: [createdById], references: [id])
+  documents       CaseDocument[]
+  auditLogs       AuditLog[]
+
+  @@unique([tenantId, caseNumber])
+  @@index([tenantId, status])
+  @@index([tenantId, deadline])
+  @@index([tenantId, taxType])
+  @@map("cases")
+}
+
+model Document {
+  id                String              @id @default(uuid())
+  tenantId          String
+  caseId            String?
+  title             String
+  docType           DocumentType
+  taxYear           Int?
+  taxType           String?
+  counterparty      String?
+  tags              String[]            @default([])
+  confidentiality   ConfidentialityLevel @default(INTERNAL)
+  size              Int
+  mimeType          String
+  sha256            String
+  storageKey        String
+  status            DocumentStatus      @default(QUEUED)
+  uploaderId        String
+  ocrConfidence     Float?
+  errorReason       String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  tenant            Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  case              Case?               @relation(fields: [caseId], references: [id], onDelete: SetNull)
+  uploader          User                @relation("DocumentUploader", fields: [uploaderId], references: [id])
+  caseLinks         CaseDocument[]
+  chunks            DocumentChunk[]
+  auditLogs         AuditLog[]
+
+  @@unique([tenantId, sha256])
+  @@index([tenantId, caseId])
+  @@index([tenantId, taxYear, taxType])
+  @@index([tenantId, status])
+  @@index([tenantId, uploaderId])
+  @@map("documents")
+}
+
+model CaseDocument {
+  id            String   @id @default(uuid())
+  caseId        String
+  documentId    String
+  linkedAt      DateTime @default(now())
+
+  case          Case     @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  document      Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([caseId, documentId])
+  @@index([documentId])
+  @@map("case_documents")
+}
+
+model DocumentChunk {
+  id            String   @id @default(uuid())
+  documentId    String
+  tenantId      String
+  content       String   @db.Text
+  embedding     Unsupported("vector(768)")
+  pageNumber    Int?
+  chunkIndex    Int
+  createdAt     DateTime @default(now())
+
+  document      Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, documentId])
+  @@index([tenantId])
+  @@map("document_chunks")
+}
+
+model AuditLog {
+  id            String   @id @default(uuid())
+  tenantId      String
+  userId        String?
+  action        String
+  entityType    String
+  entityId      String
+  metadata      Json     @default("{}")
+  ip            String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user          User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, entityType, entityId])
+  @@index([tenantId, action])
+  @@map("audit_logs")
+}
+
+model Invitation {
+  id            String            @id @default(uuid())
+  tenantId      String
+  email         String
+  role          UserRole
+  tokenHash     String
+  expiresAt     DateTime
+  acceptedAt    DateTime?
+  createdAt     DateTime          @default(now())
+
+  tenant        Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, email])
+  @@index([tokenHash])
+  @@index([expiresAt])
+  @@map("invitations")
+}
+
+model ContactMessage {
+  id          String                @id @default(uuid())
+  name        String
+  email       String
+  company     String?
+  subject     String
+  message     String                @db.Text
+  honeypot    String?
+  status      ContactMessageStatus  @default(NEW)
+  createdAt   DateTime              @default(now())
+
+  @@index([status])
+  @@index([createdAt])
+  @@map("contact_messages")
+}
+
+model RefreshToken {
+  id          String   @id @default(uuid())
+  userId      String
+  tokenHash   String
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model PasswordResetToken {
+  id          String   @id @default(uuid())
+  userId      String
+  tokenHash   String
+  expiresAt   DateTime
+  usedAt      DateTime?
+  createdAt   DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
+}

@@ -1,0 +1,727 @@
+openapi: 3.0.3
+info:
+  title: TaxVault API
+  version: 0.1.0
+  description: REST API for TaxVault Tax Audit Evidence Vault
+  contact:
+    name: TaxVault Team
+    email: api@taxvault.example
+servers:
+  - url: http://localhost:3001/api/v1
+    description: Development server
+  - url: https://api.taxvault.example/api/v1
+    description: Production server
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              example: Request validation failed
+            details:
+              type: object
+            requestId:
+              type: string
+              example: "550e8400-e29b-41d4-a716-446655440000"
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+          example: ok
+        version:
+          type: string
+          example: "0.1.0"
+        commit:
+          type: string
+          example: "abc123def"
+        database:
+          type: object
+          properties:
+            status:
+              type: string
+              enum: [connected, error]
+              example: connected
+            latencyMs:
+              type: integer
+              example: 15
+        timestamp:
+          type: string
+          format: date-time
+    Tenant:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        fiscalYearStart:
+          type: integer
+          minimum: 1
+          maximum: 12
+        settings:
+          type: object
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        role:
+          type: string
+          enum: [ORG_ADMIN, TAX_MANAGER, TAX_ANALYST, EXTERNAL_AUDITOR, SYSTEM_ADMIN]
+        isActive:
+          type: boolean
+        lastLoginAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    Case:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        title:
+          type: string
+        caseNumber:
+          type: string
+        taxType:
+          type: string
+        taxYears:
+          type: array
+          items:
+            type: integer
+        authority:
+          type: string
+          nullable: true
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        status:
+          type: string
+          enum: [OPEN, IN_REVIEW, RESPONSE_SUBMITTED, CLOSED, REOPENED]
+        assigneeIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        createdById:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    Document:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        caseId:
+          type: string
+          format: uuid
+          nullable: true
+        title:
+          type: string
+        docType:
+          type: string
+          enum: [INVOICE, CONTRACT, RETURN, AGREEMENT, WORKING_PAPER, CORRESPONDENCE, OTHER]
+        taxYear:
+          type: integer
+          nullable: true
+        taxType:
+          type: string
+          nullable: true
+        counterparty:
+          type: string
+          nullable: true
+        tags:
+          type: array
+          items:
+            type: string
+        confidentiality:
+          type: string
+          enum: [PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED]
+        size:
+          type: integer
+        mimeType:
+          type: string
+        sha256:
+          type: string
+        storageKey:
+          type: string
+        status:
+          type: string
+          enum: [QUEUED, PROCESSING, READY, FAILED]
+        uploaderId:
+          type: string
+          format: uuid
+        ocrConfidence:
+          type: number
+          nullable: true
+        errorReason:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    PaginatedResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+        meta:
+          type: object
+          properties:
+            page:
+              type: integer
+            limit:
+              type: integer
+            total:
+              type: integer
+            totalPages:
+              type: integer
+paths:
+  /health:
+    get:
+      summary: Health check endpoint
+      description: Returns service health status including database connectivity
+      operationId: getHealth
+      responses:
+        '200':
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Service degraded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /health/ready:
+    get:
+      summary: Readiness check
+      description: Returns whether the service is ready to accept traffic
+      operationId: getReadiness
+      responses:
+        '200':
+          description: Service ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ready:
+                    type: boolean
+                    example: true
+        '503':
+          description: Service not ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ready:
+                    type: boolean
+                    example: false
+  /auth/register:
+    post:
+      summary: Register new organization
+      operationId: registerOrganization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, fullName, organizationName]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  format: password
+                  minLength: 12
+                fullName:
+                  type: string
+                organizationName:
+                  type: string
+      responses:
+        '201':
+          description: Organization and admin user created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Email already registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/login:
+    post:
+      summary: User login
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  format: password
+                rememberMe:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      accessToken:
+                        type: string
+                      user:
+                        $ref: '#/components/schemas/User'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/refresh:
+    post:
+      summary: Refresh access token
+      operationId: refreshToken
+      responses:
+        '200':
+          description: New access token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      accessToken:
+                        type: string
+        '401':
+          description: Refresh token invalid or expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /auth/logout:
+    post:
+      summary: User logout
+      operationId: logout
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Logged out successfully
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /cases:
+    get:
+      summary: List cases
+      operationId: listCases
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [OPEN, IN_REVIEW, RESPONSE_SUBMITTED, CLOSED, REOPENED]
+        - name: taxType
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of cases
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      summary: Create case
+      operationId: createCase
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, caseNumber, taxType, taxYears, authority, deadline]
+              properties:
+                title:
+                  type: string
+                caseNumber:
+                  type: string
+                taxType:
+                  type: string
+                taxYears:
+                  type: array
+                  items:
+                    type: integer
+                authority:
+                  type: string
+                deadline:
+                  type: string
+                  format: date-time
+                assigneeIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '201':
+          description: Case created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Case'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Case number already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /documents:
+    get:
+      summary: List documents
+      operationId: listDocuments
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+        - name: caseId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [QUEUED, PROCESSING, READY, FAILED]
+      responses:
+        '200':
+          description: List of documents
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /documents/upload:
+    post:
+      summary: Upload document
+      operationId: uploadDocument
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, title, docType, taxYear, taxType]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                title:
+                  type: string
+                docType:
+                  type: string
+                  enum: [INVOICE, CONTRACT, RETURN, AGREEMENT, WORKING_PAPER, CORRESPONDENCE, OTHER]
+                taxYear:
+                  type: integer
+                taxType:
+                  type: string
+                counterparty:
+                  type: string
+                tags:
+                  type: array
+                  items:
+                    type: string
+                confidentiality:
+                  type: string
+                  enum: [PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED]
+                  default: INTERNAL
+      responses:
+        '201':
+          description: Document upload initiated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Document'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: File too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /search:
+    get:
+      summary: Search documents
+      operationId: searchDocuments
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: caseId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: taxYear
+          in: query
+          schema:
+            type: integer
+        - name: taxType
+          in: query
+          schema:
+            type: string
+        - name: docType
+          in: query
+          schema:
+            type: string
+            enum: [INVOICE, CONTRACT, RETURN, AGREEMENT, WORKING_PAPER, CORRESPONDENCE, OTHER]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: Search results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /ask:
+    post:
+      summary: Ask question (RAG)
+      operationId: askQuestion
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question:
+                  type: string
+                caseId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                taxYear:
+                  type: integer
+                  nullable: true
+                taxType:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Answer with citations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      answer:
+                        type: string
+                      citations:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            documentId:
+                              type: string
+                              format: uuid
+                            pageNumber:
+                              type: integer
+                            snippet:
+                              type: string
+                      disclaimer:
+                        type: string
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+security:
+  - bearerAuth: []
