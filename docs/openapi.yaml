@@ -1,0 +1,461 @@
+openapi: 3.1.0
+info:
+  title: TaxVault API
+  version: 0.1.0
+  description: |
+    REST API for TaxVault, a multi-tenant tax audit evidence vault.
+    All endpoints are served under `/api/v1`. Authentication uses a short-lived
+    Bearer access token plus an httpOnly refresh cookie.
+servers:
+  - url: /api/v1
+    description: Current version
+tags:
+  - name: auth
+    description: Registration, sign-in, sessions, password recovery, invitations
+  - name: contact
+    description: Public contact form
+  - name: dashboard
+    description: Signed-in dashboard summary
+  - name: users
+    description: Organization user management (admin)
+  - name: audit-log
+    description: Append-only audit trail (admin)
+  - name: system
+    description: Health and metadata
+
+paths:
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Create an organization workspace and its Org Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, organizationName, password]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 120 }
+                email: { type: string, format: email }
+                organizationName: { type: string, minLength: 2, maxLength: 160 }
+                password: { type: string, minLength: 10, maxLength: 128 }
+      responses:
+        '201':
+          description: Account created; refresh cookie set
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionResponse' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Sign in with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+                rememberMe: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Exchange the refresh cookie for a new access token (token rotation)
+      responses:
+        '200':
+          description: New access token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken: { type: string }
+                  user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Revoke the current refresh token and clear the cookie
+      responses:
+        '204': { description: Signed out }
+
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: Current user profile
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/forgot-password:
+    post:
+      tags: [auth]
+      summary: Request a password reset link (always 202, never reveals accounts)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+
+  /auth/reset-password:
+    post:
+      tags: [auth]
+      summary: Reset a password with a time-limited single-use token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, minLength: 10 }
+      responses:
+        '200': { description: Password updated }
+        '400': { description: Invalid or expired token }
+
+  /auth/verify-email:
+    post:
+      tags: [auth]
+      summary: Verify an email address with a token from the email
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        '200': { description: Verified }
+        '400': { description: Invalid or expired token }
+
+  /auth/resend-verification:
+    post:
+      tags: [auth]
+      summary: Send a new verification email to the signed-in user
+      security: [{ bearerAuth: [] }]
+      responses:
+        '202': { description: Sent }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/invites:
+    post:
+      tags: [auth]
+      summary: Invite a user to the organization (admin)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email: { type: string, format: email }
+                role:
+                  type: string
+                  enum: [org_admin, tax_manager, tax_analyst, external_auditor]
+      responses:
+        '201':
+          description: Invitation created; returns a single-use invite URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  inviteUrl: { type: string, format: uri }
+                  expiresInSeconds: { type: integer }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /auth/accept-invite:
+    post:
+      tags: [auth]
+      summary: Accept an invitation, set a password and join the workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, name, password]
+              properties:
+                token: { type: string }
+                name: { type: string, minLength: 2 }
+                password: { type: string, minLength: 10 }
+      responses:
+        '201':
+          description: Joined; session issued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionResponse' }
+        '400': { description: Invalid or expired invitation }
+
+  /contact:
+    post:
+      tags: [contact]
+      summary: Public contact form (rate limited, honeypot protected)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, subject, message]
+              properties:
+                name: { type: string, minLength: 2 }
+                email: { type: string, format: email }
+                company: { type: string }
+                subject: { type: string }
+                message: { type: string, minLength: 10 }
+                website: { type: string, description: Honeypot; must be empty }
+      responses:
+        '201':
+          description: Message stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /dashboard/summary:
+    get:
+      tags: [dashboard]
+      summary: Counts and recent activity for the signed-in tenant
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenantId: { type: string, format: uuid }
+                  counts:
+                    type: object
+                    additionalProperties: { type: integer }
+                  recentActivity:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        action: { type: string }
+                        entityType: { type: string, nullable: true }
+                        createdAt: { type: string, format: date-time }
+                        actor: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users:
+    get:
+      tags: [users]
+      summary: List organization members (admin)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [active, invited, suspended] } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+                  total: { type: integer }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /users/{id}:
+    patch:
+      tags: [users]
+      summary: Change a member's role or status (admin)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string, enum: [org_admin, tax_manager, tax_analyst, external_auditor] }
+                status: { type: string, enum: [active, invited, suspended] }
+      responses:
+        '200': { description: Updated }
+        '400': { description: Self-modification rejected }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audit-logs:
+    get:
+      tags: [audit-log]
+      summary: Query the append-only audit trail (admin, tenant-scoped)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: action, in: query, schema: { type: string } }
+        - { name: userId, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Log entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        action: { type: string }
+                        entityType: { type: string, nullable: true }
+                        entityId: { type: string, nullable: true }
+                        ip: { type: string, nullable: true }
+                        createdAt: { type: string, format: date-time }
+                        actor:
+                          type: object
+                          nullable: true
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                            email: { type: string }
+                  total: { type: integer }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /health:
+    get:
+      tags: [system]
+      summary: Liveness and database status (also served at /health)
+      responses:
+        '200':
+          description: Service status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [ok, degraded] }
+                  version: { type: string }
+                  commit: { type: string }
+                  db: { type: string, enum: [up, down, unconfigured] }
+                  uptimeSeconds: { type: integer }
+                  timestamp: { type: string, format: date-time }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Short-lived JWT access token (held in memory, never in localStorage)
+  schemas:
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, format: email }
+        role:
+          type: string
+          enum: [system_admin, org_admin, tax_manager, tax_analyst, external_auditor]
+        status: { type: string, enum: [active, invited, suspended] }
+        tenantId: { type: string, format: uuid }
+        tenantName: { type: string }
+        emailVerified: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    SessionResponse:
+      type: object
+      properties:
+        accessToken:
+          type: string
+          description: "Send as Authorization: Bearer <token>"
+        user: { $ref: '#/components/schemas/User' }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  path: { type: string }
+                  message: { type: string }
+  responses:
+    Unauthorized:
+      description: Missing or invalid access token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Insufficient role
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Duplicate account
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: Too many requests
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
