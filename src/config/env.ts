@@ -58,6 +58,22 @@ const schema = z.object({
   CONTACT_INBOX_EMAIL: z.email().default('admin@taxvault.example'),
   EMAIL_FROM: z.string().default('noreply@taxvault.example'),
 
+  // File storage (SRS 3.4.2). `local` is the default until B2 credentials
+  // exist; the S3 adapter slots in behind the same interface later.
+  STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+  STORAGE_DIR: z.string().trim().default('./storage'),
+  // AES-256-GCM key for application-level file encryption (NFR-S-01).
+  // Derived from a dev value when unset so local development works.
+  FILE_ENCRYPTION_KEY: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
+
+  // Upload limits (FR-DOC-02)
+  UPLOAD_MAX_MB: z.coerce.number().int().positive().max(512).default(50),
+  UPLOAD_MAX_FILES: z.coerce.number().int().positive().max(50).default(20),
+
   REFRESH_COOKIE_SAMESITE: z.enum(['lax', 'strict', 'none']).default('lax'),
   GIT_COMMIT: z.string().default('dev'),
 });

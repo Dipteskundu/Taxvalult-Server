@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
-import { and, count, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, gte, isNotNull, isNull, lte } from 'drizzle-orm';
 import { requireDb } from '../../db/client.js';
-import { auditLogs, users } from '../../db/schema.js';
+import { auditLogs, cases, documents, users } from '../../db/schema.js';
 import { ApiError } from '../../utils/errors.js';
 
 /**
@@ -43,17 +43,59 @@ export async function summary(req: Request, res: Response): Promise<void> {
     .from(users)
     .where(and(eq(users.tenantId, tenantId), eq(users.status, 'active')));
 
+  // --- Vault counts (FR-DASH-01): real values since Slice A ---
+  const [openCasesRow] = await db
+    .select({ value: count() })
+    .from(cases)
+    .where(
+      and(
+        eq(cases.tenantId, tenantId),
+        // "Open" excludes terminal states; reopened counts as open work.
+        eq(cases.status, 'open'),
+      ),
+    );
+
+  // Deadlines inside the next 30 days on live cases.
+  const now = new Date();
+  const horizon = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  const [deadlinesRow] = await db
+    .select({ value: count() })
+    .from(cases)
+    .where(
+      and(
+        eq(cases.tenantId, tenantId),
+        isNotNull(cases.deadline),
+        gte(cases.deadline, now),
+        lte(cases.deadline, horizon),
+      ),
+    );
+
+  const [documentsRow] = await db
+    .select({ value: count() })
+    .from(documents)
+    .where(and(eq(documents.tenantId, tenantId), isNull(documents.deletedAt)));
+
+  const [failuresRow] = await db
+    .select({ value: count() })
+    .from(documents)
+    .where(
+      and(
+        eq(documents.tenantId, tenantId),
+        isNull(documents.deletedAt),
+        eq(documents.status, 'failed'),
+      ),
+    );
+
   res.json({
     tenantId,
     counts: {
       teamMembers: userCountRow?.value ?? 0,
       activeMembers: activeMembersRow?.value ?? 0,
       auditEvents: activityRow?.value ?? 0,
-      // Phase 1 placeholders; replaced when the vault modules land:
-      openCases: 0,
-      upcomingDeadlines: 0,
-      documents: 0,
-      processingFailures: 0,
+      openCases: openCasesRow?.value ?? 0,
+      upcomingDeadlines: deadlinesRow?.value ?? 0,
+      documents: documentsRow?.value ?? 0,
+      processingFailures: failuresRow?.value ?? 0,
     },
     recentActivity: recentActivity.map((row) => ({
       id: row.id,

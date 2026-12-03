@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env, usingDevSecrets } from './config/env.js';
 import { logger } from './config/logger.js';
 import { closeDatabase, pingDatabase } from './db/client.js';
+import { registerIngestWorker, recoverStaleJobs } from './jobs/ingest.worker.js';
 
 async function start(): Promise<void> {
   if (usingDevSecrets && env.NODE_ENV === 'production') {
@@ -25,6 +26,12 @@ async function start(): Promise<void> {
     // Warm the database connection so the first user request is fast (NFR-F-03)
     void pingDatabase().then((status) => logger.info({ db: status }, 'database warm-up'));
   });
+
+  // Background ingestion runs inside the API process for the MVP (DEP-12).
+  registerIngestWorker();
+  void recoverStaleJobs().catch((err) =>
+    logger.warn({ err }, 'failed to recover stale ingestion jobs'),
+  );
 
   const shutdown = (signal: string) => {
     logger.info({ signal }, 'shutting down');

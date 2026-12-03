@@ -18,6 +18,9 @@ import { dashboardRouter } from './modules/dashboard/routes.js';
 import { auditLogRouter } from './modules/audit-log/routes.js';
 import { usersRouter } from './modules/users/routes.js';
 import { healthRouter } from './modules/health/routes.js';
+import { casesRouter } from './modules/cases/routes.js';
+import { documentsRouter } from './modules/documents/routes.js';
+import { metaRouter } from './modules/meta/routes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -87,6 +90,9 @@ export function createApp(): express.Express {
   app.use('/api/v1/dashboard', dashboardRouter);
   app.use('/api/v1/audit-logs', auditLogRouter);
   app.use('/api/v1/users', usersRouter);
+  app.use('/api/v1/cases', casesRouter);
+  app.use('/api/v1/documents', documentsRouter);
+  app.use('/api/v1/meta', metaRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

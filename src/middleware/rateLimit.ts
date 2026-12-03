@@ -49,3 +49,13 @@ export const registerLimiter = rateLimit({
   legacyHeaders: false,
   message,
 });
+
+/** Upload limiter (NFR-S-06): 60 files per hour per IP. */
+export const uploadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 60,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => ipKeyGenerator(req.ip ?? 'unknown'),
+  message,
+});
