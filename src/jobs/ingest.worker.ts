@@ -1,18 +1,20 @@
 import { getDb } from '../db/client.js';
-import { documents } from '../db/schema.js';
+import { chunks as chunksTable, documents } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { logger } from '../config/logger.js';
 import { extractText } from '../integrations/extract/index.js';
 import { decryptBuffer, getStorageAdapter } from '../integrations/storage/index.js';
+import { chunkPages } from './chunking.js';
 import { getJobQueue } from './queue.js';
 
 /**
- * Ingestion worker (SRS 3.2): extract text, record the outcome against the
- * document status, and let the client poll `GET /documents/:id`.
+ * Ingestion worker (SRS 3.2): extract text, chunk it for search, record the
+ * outcome against the document status, and let the client poll
+ * `GET /documents/:id`.
  *
- * Steps 2 (malware scan), 4 (chunking) and 5 (embeddings) belong to the
- * storage adapter and Slice B respectively; this worker owns step 3 and the
- * status transitions in step 6.
+ * Step 2 (malware scan) belongs to the storage adapter and step 5
+ * (embeddings) to the semantic-search slice; this worker owns steps 3, 4
+ * and the status transitions in step 6.
  */
 
 export function registerIngestWorker(): void {
@@ -47,6 +49,23 @@ export async function ingestDocument(documentId: string): Promise<void> {
 
     const result = await extractText(plaintext, doc.mimeType);
     if (result.ok) {
+      // Step 4: split the extracted text into page-numbered search chunks.
+      const pages =
+        result.pages && result.pages.length > 0 ? result.pages : [{ page: 1, text: result.text }];
+      const textChunks = chunkPages(pages);
+      await db.delete(chunksTable).where(eq(chunksTable.documentId, documentId));
+      if (textChunks.length > 0) {
+        await db.insert(chunksTable).values(
+          textChunks.map((chunk) => ({
+            tenantId: doc.tenantId,
+            documentId,
+            page: chunk.page,
+            chunkIndex: chunk.index,
+            text: chunk.text,
+          })),
+        );
+      }
+
       await db
         .update(documents)
         .set({
@@ -58,7 +77,12 @@ export async function ingestDocument(documentId: string): Promise<void> {
         })
         .where(eq(documents.id, documentId));
       logger.info(
-        { documentId, method: result.method, chars: result.text.length },
+        {
+          documentId,
+          method: result.method,
+          chars: result.text.length,
+          chunks: textChunks.length,
+        },
         'document ready',
       );
       return;

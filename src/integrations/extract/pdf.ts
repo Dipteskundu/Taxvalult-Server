@@ -4,11 +4,31 @@
  */
 import { PDFParse } from 'pdf-parse';
 
-export async function extractPdfText(data: Buffer): Promise<string> {
+export interface PdfPageText {
+  /** 1-based page number as reported by the PDF itself. */
+  page: number;
+  text: string;
+}
+
+export interface PdfExtraction {
+  /** Full document text with extraction artefacts removed (stored on the document). */
+  text: string;
+  /** Page-split text so search chunks can cite a page number (FR-SEARCH-04). */
+  pages: PdfPageText[];
+}
+
+export async function extractPdfText(data: Buffer): Promise<PdfExtraction> {
   const parser = new PDFParse({ data });
   try {
     const result = await parser.getText();
-    return normalize(stripPageMarkers(result?.text ?? ''));
+    const pages = (result?.pages ?? []).map((p) => ({
+      page: p.num,
+      text: normalize(stripPageMarkers(p.text ?? '')),
+    }));
+    return {
+      text: normalize(stripPageMarkers(result?.text ?? '')),
+      pages,
+    };
   } finally {
     await parser.destroy();
   }

@@ -21,6 +21,11 @@ export interface ExtractionSuccess {
   ok: true;
   text: string;
   method: 'native' | 'ocr';
+  /**
+   * Page-split text for search chunking (SRS 3.2 step 4, FR-SEARCH-04).
+   * Only PDFs have real page numbers; every other format chunks as page 1.
+   */
+  pages?: { page: number; text: string }[];
 }
 
 export interface ExtractionFailure {
@@ -39,7 +44,7 @@ export async function extractText(
 ): Promise<ExtractionResult> {
   try {
     if (mimeType === 'application/pdf') {
-      const text = await extractPdfText(data);
+      const { text, pages } = await extractPdfText(data);
       if (text.length === 0) {
         return {
           ok: false,
@@ -48,7 +53,7 @@ export async function extractText(
             'This PDF has no text layer (it looks scanned). OCR for scanned PDFs is coming — retry after adding a text layer.',
         };
       }
-      return { ok: true, text, method: 'native' };
+      return { ok: true, text, method: 'native', pages };
     }
 
     if (

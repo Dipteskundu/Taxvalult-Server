@@ -1,5 +1,10 @@
+import 'dotenv/config';
 import { defineConfig } from 'vitest/config';
 
+/**
+ * Loads server/.env so DATABASE_URL (when configured) reaches the
+ * integration suite; without a .env the suite still skips as before.
+ */
 export default defineConfig({
   test: {
     environment: 'node',

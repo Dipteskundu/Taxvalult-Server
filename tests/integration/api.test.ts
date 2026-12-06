@@ -18,6 +18,7 @@ describe.skipIf(!hasDb)('API integration', () => {
   const adminEmail = `it-admin-${stamp}@taxvault.test`;
   const analystEmail = `it-analyst-${stamp}@taxvault.test`;
   const otherEmail = `it-other-${stamp}@taxvault.test`;
+  const inviteEmail = `it-invite-${stamp}@taxvault.test`;
   const password = 'IntegrationPass123!';
   let adminToken = '';
   let analystToken = '';
@@ -40,7 +41,7 @@ describe.skipIf(!hasDb)('API integration', () => {
     const db = getDb();
     if (!db) return;
 
-    const emails = [adminEmail, analystEmail, otherEmail];
+    const emails = [adminEmail, analystEmail, otherEmail, inviteEmail];
     const rows = await db
       .select({ tenantId: users.tenantId, id: users.id, email: users.email })
       .from(users)
@@ -174,8 +175,22 @@ describe.skipIf(!hasDb)('API integration', () => {
   });
 
   it('non-admin cannot list users (FR-AUTH-04)', async () => {
-    const { token } = await registerOrg(analystEmail);
-    analystToken = token;
+    // The analyst joins the ADMIN's tenant through a real invitation
+    // (FR-WEB-11), so this is a genuinely non-admin user in an existing
+    // tenant - registering a fresh org would make them an org_admin.
+    const inviteRes = await request(app)
+      .post('/api/v1/auth/invites')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ email: analystEmail, role: 'tax_analyst' })
+      .expect(201);
+    const token = new URL(inviteRes.body.inviteUrl).searchParams.get('token')!;
+    const acceptRes = await request(app)
+      .post('/api/v1/auth/accept-invite')
+      .send({ token, name: 'IT Analyst', password })
+      .expect(201);
+    expect(acceptRes.body.user.role).toBe('tax_analyst');
+    analystToken = acceptRes.body.accessToken;
+
     await request(app)
       .get('/api/v1/users')
       .set('Authorization', `Bearer ${analystToken}`)
@@ -186,17 +201,27 @@ describe.skipIf(!hasDb)('API integration', () => {
     const inviteRes = await request(app)
       .post('/api/v1/auth/invites')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ email: analystEmail, role: 'tax_analyst' })
+      .send({ email: inviteEmail, role: 'tax_manager' })
       .expect(201);
     expect(inviteRes.body.inviteUrl).toContain('/accept-invite?token=');
 
-    // The invited user already exists from registerOrg in this suite; invite
-    // creation must have been rejected... but our suite registers first.
-    // So instead verify conflict when inviting an existing user:
+    const token = new URL(inviteRes.body.inviteUrl).searchParams.get('token')!;
+    const acceptRes = await request(app)
+      .post('/api/v1/auth/accept-invite')
+      .send({ token, name: 'IT Invitee', password })
+      .expect(201);
+    expect(acceptRes.body.user.email).toBe(inviteEmail);
+    expect(acceptRes.body.user.role).toBe('tax_manager');
+    expect(acceptRes.body.user.tenantId).toBe(
+      (await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${adminToken}`).expect(200))
+        .body.user.tenantId,
+    );
+
+    // Once the account exists, inviting the same address must conflict.
     const conflict = await request(app)
       .post('/api/v1/auth/invites')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ email: analystEmail, role: 'tax_analyst' })
+      .send({ email: inviteEmail, role: 'tax_manager' })
       .expect(409);
     expect(conflict.body.error.code).toBe('conflict');
   });

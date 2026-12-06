@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   bigserial,
+  customType,
   index,
   integer,
   jsonb,
@@ -18,6 +19,15 @@ import {
   CONFIDENTIALITY_LEVELS,
   DOCUMENT_STATUSES,
 } from '../config/tax.js';
+
+/**
+ * Postgres `tsvector` column (FR-SEARCH). Drizzle has no built-in type for it,
+ * so it is declared as a custom type; full-text vectors are generated columns
+ * so they can never drift from the text they index.
+ */
+const tsvector = customType<{ data: string; driverData: string }>({
+  dataType: () => 'tsvector',
+});
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -265,12 +275,23 @@ export const documents = pgTable(
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Weighted metadata vector for keyword search (FR-SEARCH-01). */
+    searchVector: tsvector('search_vector').generatedAlwaysAs(sql`
+      setweight(to_tsvector('english', coalesce("title", '')), 'A') ||
+      setweight(to_tsvector('english', coalesce("original_name", '') || ' ' || coalesce("counterparty", '')), 'B') ||
+      setweight(to_tsvector('english', coalesce("doc_type", '') || ' ' || coalesce("tax_type", '')), 'C')
+    `),
   },
   (table) => [
     index('documents_tenant_created_idx').on(table.tenantId, table.createdAt),
     index('documents_tenant_status_idx').on(table.tenantId, table.status),
     index('documents_tenant_sha_idx').on(table.tenantId, table.sha256),
     index('documents_tenant_tax_type_idx').on(table.tenantId, table.taxType),
+    // Weighted metadata vector for keyword search (FR-SEARCH-01): title rules,
+    // then file name and counterparty, then classification. Tags are excluded
+    // because array_to_string is not immutable (tags remain a filter,
+    // FR-SEARCH-02) — they are almost always covered by title or body text.
+    index('documents_search_vector_idx').using('gin', table.searchVector),
   ],
 );
 
@@ -298,6 +319,41 @@ export const documentVersions = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// Search chunks (SRS 3.2 step 4, FR-SEARCH-01/04)
+// One row per ~800-character slice of extracted text, keeping the source page
+// number so results can cite document + page. Rows are immutable: the worker
+// replaces a document's chunks wholesale whenever it re-ingests.
+// ---------------------------------------------------------------------------
+
+export const chunks = pgTable(
+  'chunks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    /** 1-based source page (FR-SEARCH-04); non-PDF formats are always 1. */
+    page: integer('page').notNull().default(1),
+    /** 0-based sequence across the whole document. */
+    chunkIndex: integer('chunk_index').notNull(),
+    text: text('text').notNull(),
+    searchVector: tsvector('search_vector').generatedAlwaysAs(
+      sql`to_tsvector('english', coalesce("text", ''))`,
+    ),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('chunks_search_vector_idx').using('gin', table.searchVector),
+    index('chunks_document_idx').on(table.documentId),
+    index('chunks_tenant_idx').on(table.tenantId),
+    uniqueIndex('chunks_doc_index_unique').on(table.documentId, table.chunkIndex),
+  ],
+);
+
+// ---------------------------------------------------------------------------
 // Type exports
 // ---------------------------------------------------------------------------
 
@@ -314,5 +370,6 @@ export type NewCase = typeof cases.$inferInsert;
 export type CaseAssignee = typeof caseAssignees.$inferSelect;
 export type CaseDocument = typeof caseDocuments.$inferSelect;
 export type Document = typeof documents.$inferSelect;
+export type Chunk = typeof chunks.$inferSelect;
 export type NewDocument = typeof documents.$inferInsert;
 export type DocumentVersion = typeof documentVersions.$inferSelect;

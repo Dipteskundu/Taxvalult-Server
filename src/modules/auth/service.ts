@@ -314,10 +314,16 @@ export async function createInvite(input: CreateInviteInput, invitedBy: string):
     throw ApiError.conflict('A user with this email already exists in TaxVault.');
   }
 
+  // The invite must carry the inviter's tenant: acceptInvite creates the user
+  // inside that tenant and rejects any token without one.
+  const inviter = await repo.findUserById(invitedBy);
+  const tenantId = inviter?.tenantId ?? null;
+
   const token = randomToken();
   await repo.invalidatePriorTokens('invite', { email: input.email });
   await repo.storeOneTimeToken({
     kind: 'invite',
+    tenantId,
     email: input.email,
     role: input.role,
     tokenHash: sha256(token),
@@ -329,6 +335,7 @@ export async function createInvite(input: CreateInviteInput, invitedBy: string):
     text: `Join your team on TaxVault as ${input.role}:\n${SITE_URL}/accept-invite?token=${token}\n\nThis invitation expires in 7 days and can be used once.`,
   });
   await recordAudit({
+    tenantId,
     action: 'user.invited',
     entityType: 'user',
     entityId: input.email,
