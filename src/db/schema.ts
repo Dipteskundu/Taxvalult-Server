@@ -1,16 +1,33 @@
+import { sql } from 'drizzle-orm';
 import {
   bigserial,
+  customType,
   index,
   integer,
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { USER_ROLES, USER_STATUSES } from '../types/roles.js';
+import {
+  CASE_STATUSES,
+  CONFIDENTIALITY_LEVELS,
+  DOCUMENT_STATUSES,
+} from '../config/tax.js';
+
+/**
+ * Postgres `tsvector` column (FR-SEARCH). Drizzle has no built-in type for it,
+ * so it is declared as a custom type; full-text vectors are generated columns
+ * so they can never drift from the text they index.
+ */
+const tsvector = customType<{ data: string; driverData: string }>({
+  dataType: () => 'tsvector',
+});
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -20,6 +37,9 @@ export const userRoleEnum = pgEnum('user_role', USER_ROLES);
 export const userStatusEnum = pgEnum('user_status', USER_STATUSES);
 export const contactStatusEnum = pgEnum('contact_status', ['new', 'read', 'replied', 'archived']);
 export const tokenKindEnum = pgEnum('token_kind', ['email_verification', 'password_reset', 'invite']);
+export const caseStatusEnum = pgEnum('case_status', CASE_STATUSES);
+export const documentStatusEnum = pgEnum('document_status', DOCUMENT_STATUSES);
+export const confidentialityEnum = pgEnum('confidentiality_level', CONFIDENTIALITY_LEVELS);
 
 // ---------------------------------------------------------------------------
 // Tenants and users (FR-AUTH, FR-ORG)
@@ -150,6 +170,190 @@ export const auditLogs = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// Cases (FR-CASE): a tax matter scoped to a tenant, with status and deadline
+// ---------------------------------------------------------------------------
+
+export const cases = pgTable(
+  'cases',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    caseNumber: text('case_number'),
+    taxType: text('tax_type').notNull(),
+    /** Postgres text[]: the case may span several tax years (SRS 7.1). */
+    taxYears: text('tax_years').array().notNull().default([]),
+    authority: text('authority'),
+    status: caseStatusEnum('status').notNull().default('open'),
+    deadline: timestamp('deadline', { withTimezone: true }),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    /** Increments each time a closed case is reopened (FR-CASE-06). */
+    reopenedCount: integer('reopened_count').notNull().default(0),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('cases_tenant_status_idx').on(table.tenantId, table.status),
+    index('cases_tenant_tax_type_idx').on(table.tenantId, table.taxType),
+    index('cases_deadline_idx').on(table.deadline),
+    uniqueIndex('cases_tenant_number_unique')
+      .on(table.tenantId, table.caseNumber)
+      .where(sql`${table.caseNumber} IS NOT NULL`),
+  ],
+);
+
+/** Assignees on a case (FR-CASE-01); also the input to canEditCase (FR-ORG-03). */
+export const caseAssignees = pgTable(
+  'case_assignees',
+  {
+    caseId: uuid('case_id')
+      .notNull()
+      .references(() => cases.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    assignedAt: timestamp('assigned_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.caseId, table.userId] })],
+);
+
+/** Many-to-many link between cases and documents (FR-CASE-03). */
+export const caseDocuments = pgTable(
+  'case_documents',
+  {
+    caseId: uuid('case_id')
+      .notNull()
+      .references(() => cases.id, { onDelete: 'cascade' }),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    linkedBy: uuid('linked_by').references(() => users.id, { onDelete: 'set null' }),
+    linkedAt: timestamp('linked_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.caseId, table.documentId] }),
+    index('case_documents_document_idx').on(table.documentId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Documents (FR-DOC): metadata, ingestion status and storage location.
+// The original bytes live in the storage adapter, encrypted at rest.
+// ---------------------------------------------------------------------------
+
+export const documents = pgTable(
+  'documents',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    originalName: text('original_name').notNull(),
+    docType: text('doc_type'),
+    taxType: text('tax_type'),
+    taxYear: integer('tax_year'),
+    counterparty: text('counterparty'),
+    tags: text('tags').array().notNull().default([]),
+    confidentiality: confidentialityEnum('confidentiality').notNull().default('internal'),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    sha256: text('sha256').notNull(),
+    storageKey: text('storage_key').notNull(),
+    /** Ingestion pipeline state (SRS 3.2). */
+    status: documentStatusEnum('status').notNull().default('pending'),
+    /** Why processing failed, in plain language; shown next to Retry. */
+    statusReason: text('status_reason'),
+    /** Raw extracted text; Slice B chunks and embeds this (AI-01). */
+    extractedText: text('extracted_text'),
+    extractedAt: timestamp('extracted_at', { withTimezone: true }),
+    uploadedBy: uuid('uploaded_by').references(() => users.id, { onDelete: 'set null' }),
+    /** Soft delete with a restore window (FR-DOC-10). */
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Weighted metadata vector for keyword search (FR-SEARCH-01). */
+    searchVector: tsvector('search_vector').generatedAlwaysAs(sql`
+      setweight(to_tsvector('english', coalesce("title", '')), 'A') ||
+      setweight(to_tsvector('english', coalesce("original_name", '') || ' ' || coalesce("counterparty", '')), 'B') ||
+      setweight(to_tsvector('english', coalesce("doc_type", '') || ' ' || coalesce("tax_type", '')), 'C')
+    `),
+  },
+  (table) => [
+    index('documents_tenant_created_idx').on(table.tenantId, table.createdAt),
+    index('documents_tenant_status_idx').on(table.tenantId, table.status),
+    index('documents_tenant_sha_idx').on(table.tenantId, table.sha256),
+    index('documents_tenant_tax_type_idx').on(table.tenantId, table.taxType),
+    // Weighted metadata vector for keyword search (FR-SEARCH-01): title rules,
+    // then file name and counterparty, then classification. Tags are excluded
+    // because array_to_string is not immutable (tags remain a filter,
+    // FR-SEARCH-02) — they are almost always covered by title or body text.
+    index('documents_search_vector_idx').using('gin', table.searchVector),
+  ],
+);
+
+/** Version history (FR-DOC-08): files are never overwritten, only superseded. */
+export const documentVersions = pgTable(
+  'document_versions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    storageKey: text('storage_key').notNull(),
+    sha256: text('sha256').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    mimeType: text('mime_type').notNull(),
+    originalName: text('original_name').notNull(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('document_versions_doc_version_unique')
+      .on(table.documentId, table.version),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Search chunks (SRS 3.2 step 4, FR-SEARCH-01/04)
+// One row per ~800-character slice of extracted text, keeping the source page
+// number so results can cite document + page. Rows are immutable: the worker
+// replaces a document's chunks wholesale whenever it re-ingests.
+// ---------------------------------------------------------------------------
+
+export const chunks = pgTable(
+  'chunks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    /** 1-based source page (FR-SEARCH-04); non-PDF formats are always 1. */
+    page: integer('page').notNull().default(1),
+    /** 0-based sequence across the whole document. */
+    chunkIndex: integer('chunk_index').notNull(),
+    text: text('text').notNull(),
+    searchVector: tsvector('search_vector').generatedAlwaysAs(
+      sql`to_tsvector('english', coalesce("text", ''))`,
+    ),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('chunks_search_vector_idx').using('gin', table.searchVector),
+    index('chunks_document_idx').on(table.documentId),
+    index('chunks_tenant_idx').on(table.tenantId),
+    uniqueIndex('chunks_doc_index_unique').on(table.documentId, table.chunkIndex),
+  ],
+);
+
+// ---------------------------------------------------------------------------
 // Type exports
 // ---------------------------------------------------------------------------
 
@@ -161,3 +365,11 @@ export type RefreshToken = typeof refreshTokens.$inferSelect;
 export type OneTimeToken = typeof oneTimeTokens.$inferSelect;
 export type ContactMessage = typeof contactMessages.$inferSelect;
 export type AuditLog = typeof auditLogs.$inferSelect;
+export type Case = typeof cases.$inferSelect;
+export type NewCase = typeof cases.$inferInsert;
+export type CaseAssignee = typeof caseAssignees.$inferSelect;
+export type CaseDocument = typeof caseDocuments.$inferSelect;
+export type Document = typeof documents.$inferSelect;
+export type Chunk = typeof chunks.$inferSelect;
+export type NewDocument = typeof documents.$inferInsert;
+export type DocumentVersion = typeof documentVersions.$inferSelect;

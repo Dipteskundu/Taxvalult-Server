@@ -20,6 +20,14 @@ tags:
     description: Organization user management (admin)
   - name: audit-log
     description: Append-only audit trail (admin)
+  - name: cases
+    description: Tax cases, status machine, assignees and document links (FR-CASE)
+  - name: documents
+    description: Evidence upload, metadata, versions and signed downloads (FR-DOC)
+  - name: search
+    description: Keyword search over titles, metadata and extracted text (FR-SEARCH)
+  - name: meta
+    description: Shared vocabulary (tax types, document types, statuses)
   - name: system
     description: Health and metadata
 
@@ -376,6 +384,554 @@ paths:
                   total: { type: integer }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /cases:
+    get:
+      tags: [cases]
+      summary: List cases with filters (FR-CASE-01)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, in_review, response_submitted, closed, reopened] } }
+        - { name: taxType, in: query, schema: { type: string, enum: [corporate_income_tax, vat, withholding_tax, advance_income_tax, turnover_tax, customs_duty, other] } }
+        - { name: year, in: query, schema: { type: integer } }
+        - { name: q, in: query, schema: { type: string, maxLength: 200 }, description: Title / case number / authority search }
+        - { name: deadlineBefore, in: query, schema: { type: string, format: date } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Cases page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Case' } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [cases]
+      summary: Create a case (case leads only, FR-CASE-01)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, taxType, taxYears]
+              properties:
+                title: { type: string, minLength: 3, maxLength: 200 }
+                caseNumber: { type: string, maxLength: 60 }
+                taxType: { type: string, enum: [corporate_income_tax, vat, withholding_tax, advance_income_tax, turnover_tax, customs_duty, other] }
+                taxYears: { type: array, items: { type: integer }, minItems: 1, maxItems: 20 }
+                authority: { type: string, maxLength: 160 }
+                deadline: { type: string, format: date }
+                assigneeIds: { type: array, items: { type: string, format: uuid } }
+      responses:
+        '201':
+          description: Case created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  case: { $ref: '#/components/schemas/Case' }
+        '400': { description: Validation error }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /cases/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [cases]
+      summary: Case detail with linked documents and timeline (FR-CASE-04)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Case detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  case: { $ref: '#/components/schemas/Case' }
+                  documents:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        title: { type: string }
+                        originalName: { type: string }
+                        mimeType: { type: string }
+                        sizeBytes: { type: integer }
+                        status: { type: string }
+                        linkedAt: { type: string, format: date-time }
+                  timeline:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        action: { type: string }
+                        metadata: { type: object }
+                        createdAt: { type: string, format: date-time }
+                        actorId: { type: string, format: uuid, nullable: true }
+        '404': { description: Case not found in tenant }
+    patch:
+      tags: [cases]
+      summary: Edit fields, assignees and/or status (FR-CASE-02, FR-CASE-06)
+      description: |
+        Status changes follow the case state machine:
+        `open → in_review → response_submitted → closed → reopened`.
+        Closing sets `closedAt`; reopening increments `reopenedCount`.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, minLength: 3, maxLength: 200 }
+                caseNumber: { type: string, maxLength: 60 }
+                taxType: { type: string }
+                taxYears: { type: array, items: { type: integer } }
+                authority: { type: string, maxLength: 160 }
+                deadline: { type: string, format: date }
+                clearDeadline: { type: boolean }
+                assigneeIds: { type: array, items: { type: string, format: uuid } }
+                status: { type: string, enum: [open, in_review, response_submitted, closed, reopened] }
+      responses:
+        '200':
+          description: Updated case
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  case: { $ref: '#/components/schemas/Case' }
+        '400': { description: Illegal status transition or invalid input }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Case not found in tenant }
+
+  /cases/{id}/documents:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [cases]
+      summary: Link documents to the case (FR-CASE-03)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [documentIds]
+              properties:
+                documentIds: { type: array, items: { type: string, format: uuid }, minItems: 1, maxItems: 100 }
+      responses:
+        '200':
+          description: Documents linked (idempotent)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  linked: { type: array, items: { type: string, format: uuid } }
+                  alreadyLinked: { type: integer }
+        '400': { description: One or more documents not in this tenant }
+        '404': { description: Case not found in tenant }
+
+  /cases/{id}/documents/{documentId}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: documentId, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [cases]
+      summary: Unlink a document from the case
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Unlinked }
+        '404': { description: Link not found }
+
+  /documents:
+    get:
+      tags: [documents]
+      summary: List documents with filters (FR-DOC-05, FR-DOC-09)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: caseId, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, processing, ready, failed] } }
+        - { name: taxType, in: query, schema: { type: string } }
+        - { name: docType, in: query, schema: { type: string } }
+        - { name: year, in: query, schema: { type: integer } }
+        - { name: tag, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: includeDeleted, in: query, schema: { type: boolean, default: false } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Documents page (never includes extracted text)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Document' } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [documents]
+      summary: Upload one or more files (FR-DOC-01..04)
+      description: |
+        `multipart/form-data` with a `files` field (up to `UPLOAD_MAX_FILES`,
+        each ≤ `UPLOAD_MAX_MB`). Type is validated by content signature, not
+        extension. Identical content already in the tenant is held back and
+        reported in `duplicates` unless `allowDuplicate=true`.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  items: { type: string, format: binary }
+                title: { type: string }
+                docType: { type: string }
+                taxType: { type: string }
+                taxYear: { type: integer }
+                counterparty: { type: string }
+                tags: { type: string, description: Comma-separated }
+                confidentiality: { type: string, enum: [public, internal, confidential] }
+                caseId: { type: string, format: uuid }
+                allowDuplicate: { type: boolean }
+      responses:
+        '201':
+          description: Uploaded and queued for extraction
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  documents: { type: array, items: { $ref: '#/components/schemas/Document' } }
+                  duplicates:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        fileName: { type: string }
+                        existingDocumentId: { type: string, format: uuid }
+                        existingTitle: { type: string }
+                        message: { type: string }
+                  queued: { type: integer }
+        '400': { description: Unsupported file type or size limit exceeded }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Every file was a duplicate }
+
+  /documents/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [documents]
+      summary: Document metadata, versions and linked cases
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Document detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  document: { $ref: '#/components/schemas/Document' }
+                  versions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        version: { type: integer }
+                        sha256: { type: string }
+                        sizeBytes: { type: integer }
+                        mimeType: { type: string }
+                        originalName: { type: string }
+                        createdAt: { type: string, format: date-time }
+                  cases:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        title: { type: string }
+                        status: { type: string }
+                        caseNumber: { type: string, nullable: true }
+        '404': { description: Document not found in tenant }
+    patch:
+      tags: [documents]
+      summary: Edit document metadata (FR-DOC-05)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, maxLength: 200 }
+                docType: { type: string, nullable: true }
+                taxType: { type: string, nullable: true }
+                taxYear: { type: integer, nullable: true }
+                counterparty: { type: string, nullable: true }
+                tags: { type: array, items: { type: string }, maxItems: 30 }
+                confidentiality: { type: string, enum: [public, internal, confidential] }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  document: { $ref: '#/components/schemas/Document' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    delete:
+      tags: [documents]
+      summary: Soft delete with a 30-day restore window (FR-DOC-10)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Deleted (restorable)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  restorableUntil: { type: string, format: date-time }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /documents/{id}/restore:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [documents]
+      summary: Restore a soft-deleted document
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Restored }
+        '400': { description: Not deleted }
+
+  /documents/{id}/permanent:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [documents]
+      summary: Permanently purge rows and stored bytes (Org Admin only, FR-DOC-10)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Purged }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /documents/{id}/retry:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [documents]
+      summary: Re-queue text extraction (FR-DOC-07)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Queued }
+        '400': { description: Already processing }
+
+  /documents/{id}/versions:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [documents]
+      summary: Upload a new version; earlier bytes are never overwritten (FR-DOC-08)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  items: { type: string, format: binary }
+                  maxItems: 1
+      responses:
+        '201':
+          description: Version created and re-queued for extraction
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: integer }
+        '400': { description: Exactly one file required }
+
+  /documents/{id}/signed-url:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [documents]
+      summary: Mint a 5-minute signed URL for preview or download (NFR-S-04)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: disposition, in: query, schema: { type: string, enum: [inline, attachment], default: attachment } }
+      responses:
+        '200':
+          description: Signed URL (HMAC over documentId:tenantId:exp:purpose)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+                  expiresAt: { type: string, format: date-time }
+                  maxAgeSeconds: { type: integer }
+                  disposition: { type: string, enum: [inline, attachment] }
+        '404': { description: Document not found or deleted }
+
+  /documents/{id}/file:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: exp, in: query, required: true, schema: { type: integer }, description: Unix seconds expiry }
+      - { name: sig, in: query, required: true, schema: { type: string }, description: 64-char hex HMAC }
+      - { name: disposition, in: query, schema: { type: string, enum: [inline, attachment], default: attachment } }
+    get:
+      tags: [documents]
+      summary: Stream decrypted bytes (token-authenticated, no Bearer header)
+      description: |
+        Deliberately not behind `requireAuth`: browsers cannot attach an
+        Authorization header to `<img>`/`<iframe>` requests. The HMAC token is
+        bound to the document **and** its tenant and expires after 5 minutes.
+      responses:
+        '200':
+          description: File bytes with the original MIME type
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '403': { description: Invalid or expired signature }
+        '404': { description: Document or stored file not found }
+
+  /search:
+    get:
+      tags: [search]
+      summary: Keyword search over titles, metadata and extracted text (FR-SEARCH-01)
+      description: |
+        Merges chunk hits (extracted text, with source page and a
+        `<mark>`-highlighted snippet) with metadata-only hits for documents
+        whose title matches but that have no matching chunk — so a document
+        appears once per matching page, or exactly once as a title hit.
+        Ranked by `ts_rank`, tenant-scoped, filtered per FR-SEARCH-02, and
+        every query is written to the audit log. The client HTML-escapes
+        `snippet` and re-enables only the `<mark>` tags.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 300 }
+          description: Keyword(s); supports "quoted phrases", OR and -exclusion (PostgreSQL websearch syntax)
+        - { name: year, in: query, schema: { type: integer } }
+        - { name: taxType, in: query, schema: { type: string } }
+        - { name: docType, in: query, schema: { type: string } }
+        - { name: caseId, in: query, schema: { type: string, format: uuid } }
+        - { name: tag, in: query, schema: { type: string } }
+        - { name: uploader, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Ranked results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        chunkId: { type: string, format: uuid, nullable: true }
+                        documentId: { type: string, format: uuid }
+                        page:
+                          type: integer
+                          nullable: true
+                          description: Source page of the matched text; null for title-only hits (FR-SEARCH-04)
+                        snippet:
+                          type: string
+                          description: ts_headline output; only `<mark>` tags are markup, everything else is escaped by the client
+                        title: { type: string }
+                        originalName: { type: string }
+                        docType: { type: string, nullable: true }
+                        taxType: { type: string, nullable: true }
+                        taxYear: { type: integer, nullable: true }
+                        uploadedAt: { type: string, format: date-time }
+                        uploaderName: { type: string, nullable: true }
+                        score: { type: number }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '400': { description: Missing or invalid q }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /meta/options:
+    get:
+      tags: [meta]
+      summary: Shared vocabulary for filters, selects and badges
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Options
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  taxTypes: { type: array, items: { type: string } }
+                  documentTypes: { type: array, items: { type: string } }
+                  caseStatuses:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        value: { type: string }
+                        label: { type: string }
+                  documentStatuses:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        value: { type: string }
+                        label: { type: string }
+                  confidentialityLevels: { type: array, items: { type: string } }
+                  allowedMimeTypes: { type: array, items: { type: string } }
+                  limits:
+                    type: object
+                    properties:
+                      maxFileSizeMb: { type: integer }
+                      maxFilesPerUpload: { type: integer }
+
   /health:
     get:
       tags: [system]
@@ -423,6 +979,48 @@ components:
           type: string
           description: "Send as Authorization: Bearer <token>"
         user: { $ref: '#/components/schemas/User' }
+    Case:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        caseNumber: { type: string, nullable: true }
+        taxType: { type: string }
+        taxYears: { type: array, items: { type: string } }
+        authority: { type: string, nullable: true }
+        status: { type: string, enum: [open, in_review, response_submitted, closed, reopened] }
+        deadline: { type: string, format: date-time, nullable: true }
+        closedAt: { type: string, format: date-time, nullable: true }
+        reopenedCount: { type: integer }
+        assigneeIds: { type: array, items: { type: string, format: uuid } }
+        documentCount: { type: integer }
+        createdBy: { type: string, format: uuid, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Document:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        originalName: { type: string }
+        docType: { type: string, nullable: true }
+        taxType: { type: string, nullable: true }
+        taxYear: { type: integer, nullable: true }
+        counterparty: { type: string, nullable: true }
+        tags: { type: array, items: { type: string } }
+        confidentiality: { type: string, enum: [public, internal, confidential] }
+        mimeType: { type: string }
+        sizeBytes: { type: integer }
+        sha256: { type: string }
+        status: { type: string, enum: [pending, processing, ready, failed] }
+        statusReason: { type: string, nullable: true }
+        extractedAt: { type: string, format: date-time, nullable: true }
+        hasExtractedText: { type: boolean }
+        uploadedBy: { type: string, format: uuid, nullable: true }
+        uploaderName: { type: string, nullable: true }
+        deletedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     Error:
       type: object
       properties:
