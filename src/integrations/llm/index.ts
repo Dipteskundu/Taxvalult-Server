@@ -86,6 +86,19 @@ class GeminiAdapter implements LlmAdapter {
     }
   }
 
+  async generateText(prompt: string): Promise<string> {
+    try {
+      const response = await this.client.models.generateContent({
+        model: env.LLM_PRIMARY_MODEL,
+        contents: prompt,
+      });
+      return response.text ?? '';
+    } catch (err) {
+      logger.warn({ err }, 'gemini generation failed; caller will fall back');
+      return '';
+    }
+  }
+
   async embed(texts: string[]): Promise<number[][]> {
     try {
       const response = await this.client.models.embedContent({

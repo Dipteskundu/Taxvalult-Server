@@ -895,6 +895,323 @@ paths:
         '400': { description: Missing or invalid q }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /ask:
+    post:
+      tags: [ask]
+      summary: Cited Q&A over vault evidence (FR-QA-01..08)
+      description: |
+        Retrieves passages with vault search (optionally scoped to a case,
+        year, tax type or document type), then answers strictly from them.
+        When evidence is insufficient the answer says so (`insufficient:
+        true`) instead of guessing. Every question is audit-logged.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [q]
+              properties:
+                q: { type: string, minLength: 1, maxLength: 1000 }
+                caseId: { type: string, format: uuid }
+                year: { type: integer }
+                taxType: { type: string }
+                docType: { type: string }
+      responses:
+        '200':
+          description: Answer with citations (or honest refusal)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  question: { type: string }
+                  answer: { type: string }
+                  citations:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        passageId: { type: string }
+                        documentTitle: { type: string }
+                        page: { type: integer }
+                        quote: { type: string }
+                  insufficient: { type: boolean }
+                  disclaimer: { type: string, description: Standing FR-QA-08 disclaimer }
+        '400': { description: Empty question }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /notices:
+    get:
+      tags: [notices]
+      summary: List audit notices, optionally for one case (FR-NOTICE-01)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: caseId, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200': { description: Paged notices with extracted item counts }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [notices]
+      summary: Paste a notice into a case (FR-NOTICE-01)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [caseId, noticeText]
+              properties:
+                caseId: { type: string, format: uuid }
+                title: { type: string, maxLength: 200 }
+                noticeText: { type: string, minLength: 1, maxLength: 60000 }
+      responses:
+        '201': { description: Notice created (status pending) }
+        '400': { description: Validation error }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Case not found }
+
+  /notices/from-document:
+    post:
+      tags: [notices]
+      summary: Intake a notice from an uploaded vault document (FR-NOTICE-01)
+      description: Uses the document's extracted text once ingestion completes.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [caseId, documentId]
+              properties:
+                caseId: { type: string, format: uuid }
+                documentId: { type: string, format: uuid }
+                title: { type: string, maxLength: 200 }
+      responses:
+        '201': { description: Notice created }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Case or document not found }
+
+  /notices/{id}:
+    get:
+      tags: [notices]
+      summary: Notice detail with extracted items and checklist
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Notice, suggestions/confirmed items, checklist rows }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Notice not found }
+
+  /notices/{id}/extract:
+    post:
+      tags: [notices]
+      summary: AI extraction as reviewable suggestions (FR-NOTICE-02)
+      description: LLM extraction with a deterministic rule-based fallback. Items are saved unconfirmed; nothing is treated as fact until human confirmation.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Suggested items + extraction source }
+        '400': { description: Notice text not ready yet }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /notices/{id}/items:
+    patch:
+      tags: [notices]
+      summary: Save the human-confirmed item set (FR-NOTICE-02)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [type, text]
+                    properties:
+                      id: { type: string, format: uuid }
+                      type: { type: string, enum: [period, topic, document_request, deadline] }
+                      text: { type: string, maxLength: 500 }
+      responses:
+        '200': { description: Confirmed items }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /notices/{id}/checklist/build:
+    post:
+      tags: [notices]
+      summary: Match confirmed requests to vault documents (FR-NOTICE-03)
+      description: Page-level hit = present; title-only hit = needs_review; no hit = missing. Assignments and due dates survive rebuilds.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Checklist with present/missing/needs-review counts }
+        '400': { description: No confirmed items yet }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /notices/{id}/checklist/{itemId}:
+    patch:
+      tags: [notices]
+      summary: Assign, set due date or override status (FR-NOTICE-04)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: itemId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                assignedTo: { type: string, format: uuid, nullable: true }
+                dueDate: { type: string, format: date-time, nullable: true }
+                status: { type: string, enum: [present, missing, needs_review, not_applicable] }
+                note: { type: string, maxLength: 500, nullable: true }
+      responses:
+        '200': { description: Updated checklist item }
+        '404': { description: Checklist item not found }
+
+  /notices/{id}/response-index:
+    get:
+      tags: [notices]
+      summary: Response index with document references (FR-NOTICE-05)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Indexed matched documents + counts }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /notices/{id}/response-index.csv:
+    get:
+      tags: [notices]
+      summary: Response index as CSV download (FR-NOTICE-05)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: text/csv attachment
+          content:
+            text/csv: { schema: { type: string } }
+
+  /notices/{id}/cover-summary:
+    post:
+      tags: [notices]
+      summary: Draft cover summary for human editing (FR-NOTICE-06)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Draft summary + disclaimer (never sent automatically) }
+        '400': { description: Checklist not built yet }
+
+  /gap-analysis/templates:
+    get:
+      tags: [gap-analysis]
+      summary: Built-in + tenant gap templates (FR-GAP-01)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Templates with items and search terms }
+    post:
+      tags: [gap-analysis]
+      summary: Create a tenant gap template (FR-GAP-01)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, taxType, items]
+              properties:
+                name: { type: string, maxLength: 120 }
+                taxType: { type: string }
+                items:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [label]
+                    properties:
+                      label: { type: string, maxLength: 200 }
+                      terms: { type: array, items: { type: string } }
+                      required: { type: boolean, default: true }
+      responses:
+        '201': { description: Created template }
+        '403': { description: Read-only role }
+
+  /gap-analysis/apply:
+    post:
+      tags: [gap-analysis]
+      summary: Compute completeness for a case (FR-GAP-02..04)
+      description: Present / missing / needs-review per template item, honouring human overrides; returns a completeness score.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [caseId]
+              properties:
+                caseId: { type: string, format: uuid }
+                year: { type: integer }
+                templateId: { type: string, format: uuid }
+      responses:
+        '200': { description: Per-item status + completeness score }
+        '404': { description: Case/template not found }
+
+  /gap-analysis/overrides:
+    post:
+      tags: [gap-analysis]
+      summary: Override an item status (e.g. not applicable)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [caseId, itemKey, status]
+              properties:
+                caseId: { type: string, format: uuid }
+                itemKey: { type: string }
+                status: { type: string, enum: [present, missing, needs_review, not_applicable] }
+      responses:
+        '200': { description: Saved override }
+        '403': { description: Read-only role }
+
+  /gap-analysis/export-missing.csv:
+    get:
+      tags: [gap-analysis]
+      summary: Missing/needs-review items as CSV (FR-GAP-05)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: caseId, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: year, in: query, schema: { type: integer } }
+        - { name: templateId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: text/csv attachment
+          content:
+            text/csv: { schema: { type: string } }
+
   /meta/options:
     get:
       tags: [meta]

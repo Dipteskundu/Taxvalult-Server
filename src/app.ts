@@ -21,6 +21,9 @@ import { healthRouter } from './modules/health/routes.js';
 import { casesRouter } from './modules/cases/routes.js';
 import { documentsRouter } from './modules/documents/routes.js';
 import { searchRouter } from './modules/search/routes.js';
+import { askRouter } from './modules/ask/routes.js';
+import { gapAnalysisRouter } from './modules/gap-analysis/index.js';
+import { noticeRouter } from './modules/notice/routes.js';
 import { metaRouter } from './modules/meta/routes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -94,6 +97,9 @@ export function createApp(): express.Express {
   app.use('/api/v1/cases', casesRouter);
   app.use('/api/v1/documents', documentsRouter);
   app.use('/api/v1/search', searchRouter);
+  app.use('/api/v1/ask', askRouter);
+  app.use('/api/v1/gap-analysis', gapAnalysisRouter);
+  app.use('/api/v1/notices', noticeRouter);
   app.use('/api/v1/meta', metaRouter);
 
   app.use(notFoundHandler);
