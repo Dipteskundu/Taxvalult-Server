@@ -26,6 +26,12 @@ export interface LlmAdapter {
   answerFromPassages(question: string, passages: RetrievedPassage[]): Promise<QaAnswer>;
   /** Embed a batch of texts for semantic search (phase 2). */
   embed(texts: string[]): Promise<number[][]>;
+  /**
+   * Free-form generation for structured drafting tasks (notice extraction,
+   * cover summaries). Returns '' when unavailable so callers can fall back
+   * to deterministic logic instead of failing.
+   */
+  generateText(prompt: string): Promise<string>;
 }
 
 /** Deterministic offline provider so the app always runs without a key. */
@@ -61,6 +67,10 @@ export class MockLlmAdapter implements LlmAdapter {
       ],
       insufficient: false,
     };
+  }
+
+  async generateText(_prompt: string): Promise<string> {
+    return ''; // deterministic fallback lives in the calling service
   }
 
   async embed(texts: string[]): Promise<number[][]> {

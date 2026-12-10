@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   bigserial,
+  boolean,
   customType,
   index,
   integer,
@@ -40,6 +41,11 @@ export const tokenKindEnum = pgEnum('token_kind', ['email_verification', 'passwo
 export const caseStatusEnum = pgEnum('case_status', CASE_STATUSES);
 export const documentStatusEnum = pgEnum('document_status', DOCUMENT_STATUSES);
 export const confidentialityEnum = pgEnum('confidentiality_level', CONFIDENTIALITY_LEVELS);
+
+// Notice assistant + gap analysis (FR-NOTICE, FR-GAP)
+export const noticeStatusEnum = pgEnum('notice_status', ['pending', 'extracted', 'confirmed', 'failed']);
+export const noticeItemTypeEnum = pgEnum('notice_item_type', ['period', 'topic', 'document_request', 'deadline']);
+export const checklistStatusEnum = pgEnum('checklist_status', ['present', 'missing', 'needs_review', 'not_applicable']);
 
 // ---------------------------------------------------------------------------
 // Tenants and users (FR-AUTH, FR-ORG)
@@ -354,6 +360,166 @@ export const chunks = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// Audit notices (FR-NOTICE-01..06): intake, AI extraction, response checklist
+// ---------------------------------------------------------------------------
+//
+// A notice belongs to a case. Its source is either pasted text or an uploaded
+// vault document (whose extracted text the ingest worker produces). Extracted
+// items stay *suggestions* (confirmed=false) until a human reviews and saves
+// them (FR-NOTICE-02); only then is the response checklist built.
+
+export const notices = pgTable(
+  'notices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    caseId: uuid('case_id')
+      .notNull()
+      .references(() => cases.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    /** 'paste' | 'document' */
+    sourceType: text('source_type').notNull().default('paste'),
+    documentId: uuid('document_id').references(() => documents.id, { onDelete: 'set null' }),
+    rawText: text('raw_text'),
+    status: noticeStatusEnum('status').notNull().default('pending'),
+    statusReason: text('status_reason'),
+    deadline: timestamp('deadline', { withTimezone: true }),
+    extractedAt: timestamp('extracted_at', { withTimezone: true }),
+    extractedBy: uuid('extracted_by').references(() => users.id, { onDelete: 'set null' }),
+    coverSummary: text('cover_summary'),
+    coverGeneratedAt: timestamp('cover_generated_at', { withTimezone: true }),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('notices_tenant_case_idx').on(table.tenantId, table.caseId),
+    index('notices_tenant_created_idx').on(table.tenantId, table.createdAt),
+  ],
+);
+
+export const noticeItems = pgTable(
+  'notice_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    noticeId: uuid('notice_id')
+      .notNull()
+      .references(() => notices.id, { onDelete: 'cascade' }),
+    type: noticeItemTypeEnum('type').notNull(),
+    text: text('text').notNull(),
+    /** False = AI suggestion awaiting human review (FR-NOTICE-02). */
+    confirmed: boolean('confirmed').notNull().default(false),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('notice_items_notice_idx').on(table.noticeId),
+    index('notice_items_tenant_idx').on(table.tenantId),
+  ],
+);
+
+/** Response checklist (FR-NOTICE-03/04): one row per extracted item. */
+export const noticeChecklistItems = pgTable(
+  'notice_checklist_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    noticeId: uuid('notice_id')
+      .notNull()
+      .references(() => notices.id, { onDelete: 'cascade' }),
+    itemId: uuid('item_id')
+      .notNull()
+      .references(() => noticeItems.id, { onDelete: 'cascade' }),
+    documentId: uuid('document_id').references(() => documents.id, { onDelete: 'set null' }),
+    chunkId: uuid('chunk_id').references(() => chunks.id, { onDelete: 'set null' }),
+    /** Source page of the matched chunk (FR-SEARCH-04). */
+    page: integer('page'),
+    status: checklistStatusEnum('status').notNull().default('missing'),
+    assignedTo: uuid('assigned_to').references(() => users.id, { onDelete: 'set null' }),
+    dueDate: timestamp('due_date', { withTimezone: true }),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('notice_checklist_item_unique').on(table.itemId),
+    index('notice_checklist_notice_idx').on(table.noticeId),
+    index('notice_checklist_tenant_idx').on(table.tenantId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Gap analysis (FR-GAP): tenant templates + per-case status overrides
+// Built-in templates live in code (gap-analysis/templates.ts); only
+// tenant-customised templates and human overrides are stored.
+// ---------------------------------------------------------------------------
+
+export const gapTemplates = pgTable(
+  'gap_templates',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    taxType: text('tax_type').notNull(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('gap_templates_tenant_idx').on(table.tenantId, table.taxType)],
+);
+
+export const gapTemplateItems = pgTable(
+  'gap_template_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    templateId: uuid('template_id')
+      .notNull()
+      .references(() => gapTemplates.id, { onDelete: 'cascade' }),
+    label: text('label').notNull(),
+    /** Search terms used to match vault documents to this requirement. */
+    terms: text('terms').array().notNull().default([]),
+    required: boolean('required').notNull().default(true),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('gap_template_items_template_idx').on(table.templateId)],
+);
+
+/** Human overrides ("not applicable", forced present/missing) per case item. */
+export const gapOverrides = pgTable(
+  'gap_overrides',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    caseId: uuid('case_id')
+      .notNull()
+      .references(() => cases.id, { onDelete: 'cascade' }),
+    /** Stable key: template item id, or 'builtin:<label>' for built-ins. */
+    itemKey: text('item_key').notNull(),
+    status: checklistStatusEnum('status').notNull(),
+    updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('gap_overrides_case_item_unique').on(table.tenantId, table.caseId, table.itemKey),
+    index('gap_overrides_case_idx').on(table.caseId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
 // Type exports
 // ---------------------------------------------------------------------------
 
@@ -373,3 +539,10 @@ export type Document = typeof documents.$inferSelect;
 export type Chunk = typeof chunks.$inferSelect;
 export type NewDocument = typeof documents.$inferInsert;
 export type DocumentVersion = typeof documentVersions.$inferSelect;
+export type Notice = typeof notices.$inferSelect;
+export type NewNotice = typeof notices.$inferInsert;
+export type NoticeItem = typeof noticeItems.$inferSelect;
+export type NoticeChecklistItem = typeof noticeChecklistItems.$inferSelect;
+export type GapTemplate = typeof gapTemplates.$inferSelect;
+export type GapTemplateItem = typeof gapTemplateItems.$inferSelect;
+export type GapOverride = typeof gapOverrides.$inferSelect;

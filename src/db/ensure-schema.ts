@@ -47,6 +47,21 @@ export async function ensureSchema(): Promise<void> {
       CREATE TYPE confidentiality_level AS ENUM ('public','internal','confidential');
     EXCEPTION WHEN duplicate_object THEN null; END $$;
   `);
+  await db.execute(sql`
+    DO $$ BEGIN
+      CREATE TYPE notice_status AS ENUM ('pending','extracted','confirmed','failed');
+    EXCEPTION WHEN duplicate_object THEN null; END $$;
+  `);
+  await db.execute(sql`
+    DO $$ BEGIN
+      CREATE TYPE notice_item_type AS ENUM ('period','topic','document_request','deadline');
+    EXCEPTION WHEN duplicate_object THEN null; END $$;
+  `);
+  await db.execute(sql`
+    DO $$ BEGIN
+      CREATE TYPE checklist_status AS ENUM ('present','missing','needs_review','not_applicable');
+    EXCEPTION WHEN duplicate_object THEN null; END $$;
+  `);
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS tenants (
@@ -236,6 +251,112 @@ export async function ensureSchema(): Promise<void> {
       UNIQUE (document_id, version)
     );
   `);
+
+  // ---------------------------------------------------------------------
+  // Slice C1: notices, gap templates/overrides (FR-NOTICE, FR-GAP)
+  // ---------------------------------------------------------------------
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS notices (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      case_id uuid NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      title text NOT NULL,
+      source_type text NOT NULL DEFAULT 'paste',
+      document_id uuid REFERENCES documents(id) ON DELETE SET NULL,
+      raw_text text,
+      status notice_status NOT NULL DEFAULT 'pending',
+      status_reason text,
+      deadline timestamptz,
+      extracted_at timestamptz,
+      extracted_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      cover_summary text,
+      cover_generated_at timestamptz,
+      created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS notices_tenant_case_idx ON notices (tenant_id, case_id)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS notices_tenant_created_idx ON notices (tenant_id, created_at)`);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS notice_items (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      notice_id uuid NOT NULL REFERENCES notices(id) ON DELETE CASCADE,
+      type notice_item_type NOT NULL,
+      text text NOT NULL,
+      confirmed boolean NOT NULL DEFAULT false,
+      sort_order integer NOT NULL DEFAULT 0,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS notice_items_notice_idx ON notice_items (notice_id)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS notice_items_tenant_idx ON notice_items (tenant_id)`);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS notice_checklist_items (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      notice_id uuid NOT NULL REFERENCES notices(id) ON DELETE CASCADE,
+      item_id uuid NOT NULL REFERENCES notice_items(id) ON DELETE CASCADE,
+      document_id uuid REFERENCES documents(id) ON DELETE SET NULL,
+      chunk_id uuid,
+      page integer,
+      status checklist_status NOT NULL DEFAULT 'missing',
+      assigned_to uuid REFERENCES users(id) ON DELETE SET NULL,
+      due_date timestamptz,
+      note text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS notice_checklist_item_unique ON notice_checklist_items (item_id)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS notice_checklist_notice_idx ON notice_checklist_items (notice_id)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS notice_checklist_tenant_idx ON notice_checklist_items (tenant_id)`);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS gap_templates (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      name text NOT NULL,
+      tax_type text NOT NULL,
+      created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS gap_templates_tenant_idx ON gap_templates (tenant_id, tax_type)`);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS gap_template_items (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      template_id uuid NOT NULL REFERENCES gap_templates(id) ON DELETE CASCADE,
+      label text NOT NULL,
+      terms text[] NOT NULL DEFAULT '{}',
+      required boolean NOT NULL DEFAULT true,
+      sort_order integer NOT NULL DEFAULT 0,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS gap_template_items_template_idx ON gap_template_items (template_id)`);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS gap_overrides (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      case_id uuid NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      item_key text NOT NULL,
+      status checklist_status NOT NULL,
+      updated_by uuid REFERENCES users(id) ON DELETE SET NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+  await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS gap_overrides_case_item_unique ON gap_overrides (tenant_id, case_id, item_key)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS gap_overrides_case_idx ON gap_overrides (case_id)`);
 }
 
 export { getDb };
