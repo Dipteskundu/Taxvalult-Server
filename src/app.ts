@@ -16,6 +16,7 @@ import { authRouter } from './modules/auth/routes.js';
 import { contactRouter } from './modules/contact/routes.js';
 import { dashboardRouter } from './modules/dashboard/routes.js';
 import { auditLogRouter } from './modules/audit-log/routes.js';
+import { notificationRouter } from "./modules/notification/routes.js";
 import { usersRouter } from './modules/users/routes.js';
 import { healthRouter } from './modules/health/routes.js';
 import { casesRouter } from './modules/cases/routes.js';
@@ -93,6 +94,7 @@ export function createApp(): express.Express {
   app.use('/api/v1/contact', contactRouter);
   app.use('/api/v1/dashboard', dashboardRouter);
   app.use('/api/v1/audit-logs', auditLogRouter);
+app.use("/api/v1/notifications", notificationRouter);
   app.use('/api/v1/users', usersRouter);
   app.use('/api/v1/cases', casesRouter);
   app.use('/api/v1/documents', documentsRouter);
