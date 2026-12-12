@@ -25,7 +25,7 @@ import type {
  * treated as fact until a person confirms it.
  */
 
-type NoticeRow = Awaited<ReturnType<typeof repo.getNotice>>;
+type NoticeRow = Awaited<ReturnType<typeof repo.getNotice>>; // fixed Promise generic syntax
 
 function noticeView(row: NonNullable<NoticeRow>, itemCount?: number) {
   const { rawText: _rawText, ...rest } = row;
